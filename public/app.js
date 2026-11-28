@@ -30,6 +30,9 @@ function renderLicenseBanner(nav, lic) {
   if (!lic.licensed) {
     text = t('license.none');
     level = 'bad';
+  } else if (lic.reason === 'suspended') {
+    text = t('license.suspended');
+    level = 'bad';
   } else if (!lic.active) {
     text = t('license.expired', { date: lic.expires_at });
     level = 'bad';

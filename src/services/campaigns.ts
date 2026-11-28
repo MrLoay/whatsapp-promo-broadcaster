@@ -121,6 +121,8 @@ export async function sendNow(
 ): Promise<Campaign> {
   // Refuse up front (HTTP 403 to the dashboard) if the license is missing/expired
   assertLicenseActive(db);
+  // ...and if another broadcast is still running (checked before anything is created, so no stray campaign row is left)
+  assertNoBroadcastRunning();
 
   // Automatically prepend greeting and name if the user didn't include it
   let finalMessage = message;
@@ -184,6 +186,8 @@ export interface CampaignWithStats extends Campaign {
   delivered: number;
   read: number;
   failed: number;
+  /** Recipients a "Retry failed" would re-send (never attempted). 0 while the broadcast is still sending. */
+  retryable: number;
 }
 
 export function listCampaignsWithStats(db: Database.Database, owner: string): CampaignWithStats[] {
@@ -194,7 +198,8 @@ export function listCampaignsWithStats(db: Database.Database, owner: string): Ca
          SUM(CASE WHEN cr.status IN ('sent', 'delivered', 'read') THEN 1 ELSE 0 END) as sent,
          SUM(CASE WHEN cr.status = 'delivered' THEN 1 ELSE 0 END) as delivered,
          SUM(CASE WHEN cr.status = 'read' THEN 1 ELSE 0 END) as read,
-         SUM(CASE WHEN cr.status = 'failed' THEN 1 ELSE 0 END) as failed
+         SUM(CASE WHEN cr.status = 'failed' THEN 1 ELSE 0 END) as failed,
+         SUM(CASE WHEN c.status != 'sending' AND ${retryableWhere} THEN 1 ELSE 0 END) as retryable
        FROM campaigns c
        LEFT JOIN templates t ON t.id = c.template_id
        LEFT JOIN campaign_recipients cr ON cr.campaign_id = c.id
@@ -260,11 +265,36 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Broadcasts currently being dispatched by THIS process. Kept in memory on purpose: a campaign row left as
+ * 'sending' after a crash/restart must not block new broadcasts forever, but two live broadcasts must never
+ * share the same WhatsApp accounts (that overloads the browsers -> timeouts -> accounts dropped).
+ */
+const runningCampaigns = new Set<number>();
+
+export class BroadcastBusyError extends Error {
+  constructor(public runningCampaignId: number) {
+    super(
+      `Another broadcast (#${runningCampaignId}) is still sending. Wait for it to finish, or press Stop on it, then try again. ` +
+        `Running two at once overloads the WhatsApp accounts and gets them disconnected.`
+    );
+    this.name = 'BroadcastBusyError';
+  }
+}
+
+function assertNoBroadcastRunning(): void {
+  const first = runningCampaigns.values().next();
+  if (!first.done) throw new BroadcastBusyError(first.value);
+}
+
+/**
  * Sends a campaign to all of this owner's opted-in contacts not already
  * recorded for it. Stops queuing new sends once the rolling 24h tier limit
  * would be exceeded -- re-running this later resumes with whoever's left
  * (idempotent via the campaign_recipients UNIQUE(campaign_id, contact_id)
  * constraint).
+ *
+ * Only one broadcast may run at a time (throws BroadcastBusyError otherwise).
+ * With retryOnly, only recipients that were never actually attempted are re-sent (see retryableWhere).
  */
 export async function sendCampaign(
   db: Database.Database,
@@ -275,7 +305,81 @@ export async function sendCampaign(
   accountId?: string,
   rotationBatch: number = 1,
   schedulingMode?: 'round_robin' | 'batch_sync',
+  batchRestSeconds?: number,
+  retryOnly: boolean = false
+): Promise<SendSummary> {
+  assertNoBroadcastRunning();
+  runningCampaigns.add(campaignId);
+  try {
+    return await runCampaign(db, owner, campaignId, delayMode, customDelaySec, accountId, rotationBatch, schedulingMode, batchRestSeconds, retryOnly);
+  } finally {
+    runningCampaigns.delete(campaignId);
+  }
+}
+
+/**
+ * Recipients that were NEVER tried: still queued, or failed only because every account went offline first.
+ * Invalid numbers and real delivery errors are not retried (re-sending them would just fail again or double-message).
+ */
+const RETRYABLE_ERROR_PREFIX = 'All blasting accounts went offline';
+const retryableWhere = `(cr.status = 'queued' OR (cr.status = 'failed' AND cr.error LIKE '${RETRYABLE_ERROR_PREFIX}%'))`;
+
+/** How many recipients of this campaign a "Retry failed" would re-send right now. */
+export function countRetryable(db: Database.Database, owner: string, campaignId: number): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM campaign_recipients cr JOIN campaigns c ON c.id = cr.campaign_id
+       WHERE cr.campaign_id = ? AND c.owner = ? AND ${retryableWhere}`
+    )
+    .get(campaignId, owner) as { n: number };
+  return row.n;
+}
+
+/**
+ * Re-sends only the never-attempted recipients of a finished broadcast. Runs in the background like a normal
+ * send (awaited in dry-run). Throws if the campaign is unknown, still sending, nothing is retryable, or another
+ * broadcast is running.
+ */
+export async function retryFailedRecipients(
+  db: Database.Database,
+  owner: string,
+  campaignId: number,
+  delayMode?: string,
+  customDelaySec?: number,
+  accountId?: string,
+  rotationBatch?: number,
+  schedulingMode?: 'round_robin' | 'batch_sync',
   batchRestSeconds?: number
+): Promise<{ campaignId: number; retrying: number }> {
+  assertLicenseActive(db);
+  assertNoBroadcastRunning();
+  const campaign = getCampaignById(db, owner, campaignId);
+  if (!campaign) throw new Error(`Campaign ${campaignId} not found`);
+  if (campaign.status === 'sending') throw new Error('This broadcast is still sending.');
+  const retrying = countRetryable(db, owner, campaignId);
+  if (retrying === 0) throw new Error('Nothing to retry: no contacts in this broadcast were left unsent.');
+
+  const run = () =>
+    sendCampaign(db, owner, campaignId, delayMode, customDelaySec, accountId, rotationBatch, schedulingMode, batchRestSeconds, true);
+  if (config.dryRun) {
+    await run();
+  } else {
+    run().catch(console.error);
+  }
+  return { campaignId, retrying };
+}
+
+async function runCampaign(
+  db: Database.Database,
+  owner: string,
+  campaignId: number,
+  delayMode: string,
+  customDelaySec: number,
+  accountId: string | undefined,
+  rotationBatch: number,
+  schedulingMode: 'round_robin' | 'batch_sync' | undefined,
+  batchRestSeconds: number | undefined,
+  retryOnly: boolean
 ): Promise<SendSummary> {
   assertLicenseActive(db);
   const campaign = getCampaignById(db, owner, campaignId);
@@ -294,7 +398,19 @@ export async function sendCampaign(
       ).map((r) => r.contact_id)
     );
 
-    const candidates: Contact[] = listOptedInContacts(db, owner).filter((c) => !alreadyDone.has(c.id));
+    // Retry mode: only recipients that were never attempted (and are still opted in); everyone else stays as recorded.
+    const retryIds = retryOnly
+      ? new Set(
+          (
+            db
+              .prepare(`SELECT cr.contact_id FROM campaign_recipients cr WHERE cr.campaign_id = ? AND ${retryableWhere}`)
+              .all(campaignId) as { contact_id: number }[]
+          ).map((r) => r.contact_id)
+        )
+      : null;
+    const candidates: Contact[] = listOptedInContacts(db, owner).filter(
+      (c) => !alreadyDone.has(c.id) && (!retryIds || retryIds.has(c.id))
+    );
     summary.totalTargeted = candidates.length;
 
     // Pre-insert all candidate contacts into campaign_recipients with status 'queued'
@@ -315,9 +431,14 @@ export async function sendCampaign(
     });
     insertMany(candidates);
 
-    const allTargetedCount = candidates.length + alreadyDone.size;
-    db.prepare(`UPDATE campaigns SET status = 'sending', started_at = datetime('now'), total_targeted = ? WHERE id = ?`)
-      .run(allTargetedCount, campaignId);
+    if (retryOnly) {
+      // Keep the original start time and totals; just reopen the campaign.
+      db.prepare(`UPDATE campaigns SET status = 'sending', completed_at = NULL WHERE id = ?`).run(campaignId);
+    } else {
+      const allTargetedCount = candidates.length + alreadyDone.size;
+      db.prepare(`UPDATE campaigns SET status = 'sending', started_at = datetime('now'), total_targeted = ? WHERE id = ?`)
+        .run(allTargetedCount, campaignId);
+    }
 
     // Fetch active proxy accounts
     let validAccounts: string[] = [];

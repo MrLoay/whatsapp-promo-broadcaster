@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Owner Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .topbar { display: flex; align-items: center; gap: 12px; padding: 12px 28px; border-bottom: 1px solid var(--border); }
+    .topbar h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; }
+    .topbar .tag { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-text); background: var(--accent-soft); padding: 2px 10px; border-radius: 999px; }
+    .topbar .sp { flex: 1; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+    .cust h2 { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+    .cust .sub { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; word-break: break-all; }
+    .cust .sub a { color: var(--accent-text); text-decoration: none; }
+    .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; margin-bottom: 14px; }
+    .kv .k { font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+    .kv .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
+    .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+    .bar.warn > i { background: var(--warning); } .bar.full > i { background: var(--danger-text); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .actions button { min-height: 34px; padding: 6px 12px; font-size: 13px; }
+    .note { font-size: 12.5px; padding: 8px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad-fg); margin-bottom: 12px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+    .dot.up { background: var(--success); } .dot.down { background: var(--danger-text); }
+    dialog { border: 1px solid var(--border-strong); border-radius: 16px; background: var(--card); color: var(--text); padding: 24px; width: min(440px, calc(100vw - 24px)); box-shadow: var(--shadow-md); }
+    dialog::backdrop { background: rgba(2, 4, 8, .72); backdrop-filter: blur(4px); }
+    dialog h2 { margin-bottom: 6px; } dialog p { color: var(--muted); font-size: 13px; }
+    dialog input, dialog select, dialog textarea { width: 100%; margin: 8px 0 14px; }
+    dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
+    .log td { font-size: 12.5px; vertical-align: top; }
+    #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 10px 18px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--border-strong); font-size: 13.5px; display: none; z-index: 200; }
+    @media (max-width: 720px) { .topbar { padding: 10px 12px; } .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <!-- Login -->
+  <div class="login-wrap" id="loginView" style="display:none">
+    <div class="card login-card">
+      <h1>Owner Console</h1>
+      <p class="muted">Restricted. Only the system owner can sign in here.</p>
+      <form id="loginForm">
+        <label for="u">Username</label>
+        <input id="u" autocomplete="username" style="width:100%;margin-bottom:12px" required />
+        <label for="p">Password</label>
+        <input id="p" type="password" autocomplete="current-password" style="width:100%;margin-bottom:16px" required />
+        <button type="submit" style="width:100%">Sign in</button>
+        <div class="error" id="loginError" role="alert"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Console -->
+  <div id="appView" style="display:none">
+    <div class="topbar">
+      <h1>Owner Console</h1><span class="tag">Owner only</span><span class="sp"></span>
+      <button id="addBtn">+ Add customer</button>
+      <button class="secondary" id="refreshBtn">Refresh</button>
+      <button class="secondary" id="logoutBtn">Sign out</button>
+    </div>
+    <main>
+      <div class="stat-row" id="stats" style="margin-bottom:20px"></div>
+      <div class="grid" id="list"></div>
+      <p class="muted" style="margin-top:20px">Changes apply to the customer immediately. Every change is written to that customer's license log.</p>
+    </main>
+  </div>
+
+  <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+  <div id="toast" role="status"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (res.status === 401 && path !== '/api/login') { show(false); throw new Error('Signed out'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+function show(loggedIn) { $('loginView').style.display = loggedIn ? 'none' : 'flex'; $('appView').style.display = loggedIn ? 'block' : 'none'; }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), 3200); }
+
+const STATE = {
+  active: ['sent', 'Active'], expired: ['failed', 'Expired'], suspended: ['failed', 'Suspended'], none: ['queued', 'No license'], error: ['failed', 'Error'],
+};
+
+function card(c) {
+  if (c.state === 'error') return `<div class="card cust"><h2>${esc(c.id)} <span class="badge failed">Error</span></h2><div class="note">${esc(c.error)}</div></div>`;
+  const [cls, label] = STATE[c.state];
+  const pct = c.max_accounts ? Math.min(100, Math.round((c.accounts_used / c.max_accounts) * 100)) : 0;
+  const barCls = pct >= 100 ? 'full' : pct >= 85 ? 'warn' : '';
+  const days = c.days_left === null ? '-' : c.days_left < 0 ? `expired ${-c.days_left} days ago` : `${c.days_left} days left`;
+  const link = c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a>` : '';
+  return `<div class="card cust" data-id="${esc(c.id)}">
+    <h2>${esc(c.customer)} <span class="badge ${cls}">${label}</span></h2>
+    <div class="sub"><span class="dot ${c.up ? 'up' : 'down'}"></span>${c.up ? 'Running' : 'Not responding'} ${link ? '· ' + link : ''}</div>
+    ${c.suspended_reason ? `<div class="note">Suspended: ${esc(c.suspended_reason)}</div>` : ''}
+    <div class="kv">
+      <div><div class="k">Accounts</div><div class="v">${c.accounts_used} / ${c.max_accounts}</div><div class="bar ${barCls}"><i style="width:${pct}%"></i></div></div>
+      <div><div class="k">Online now</div><div class="v">${c.accounts_online}</div></div>
+      <div><div class="k">Expires</div><div class="v">${esc(c.expires_at)}</div><div class="muted">${esc(days)}</div></div>
+      <div><div class="k">Broadcasts</div><div class="v">${c.broadcasts}</div><div class="muted">${c.last_broadcast ? 'last ' + esc(c.last_broadcast.slice(0, 10)) : 'none yet'}</div></div>
+    </div>
+    <div class="actions">
+      <button data-act="extend">Extend</button>
+      <button class="secondary" data-act="limit">Change limit</button>
+      <button class="secondary" data-act="expiry">Set date</button>
+      ${c.state === 'suspended' ? '<button data-act="resume">Resume</button>' : '<button class="danger" data-act="suspend">Suspend</button>'}
+      <button class="secondary" data-act="log">History</button>
+      <button class="secondary" data-act="restart">Restart</button>
+    </div>
+  </div>`;
+}
+
+let customers = [];
+async function load() {
+  customers = await api('/api/customers');
+  const act = customers.filter((c) => c.state === 'active').length;
+  const used = customers.reduce((a, c) => a + (c.accounts_used || 0), 0);
+  const max = customers.reduce((a, c) => a + (c.max_accounts || 0), 0);
+  const online = customers.reduce((a, c) => a + (c.accounts_online || 0), 0);
+  $('stats').innerHTML = [['Customers', customers.length], ['Active', act], ['Accounts used', `${used} / ${max}`], ['Online now', online]]
+    .map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="label">${l}</div></div>`).join('');
+  $('list').innerHTML = customers.map(card).join('') || '<div class="card">No customers registered yet. Add them to instances.json.</div>';
+}
+
+function dialog(html, onSubmit) {
+  const f = $('dlgForm'); f.innerHTML = html;
+  const dlg = $('dlg');
+  f.onsubmit = async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    try { await onSubmit(new FormData(f)); dlg.close(); await load(); } catch (err) { toast(err.message); }
+  };
+  dlg.showModal();
+}
+const buttons = (ok, danger) => `<div class="row"><button type="submit" value="cancel" class="secondary">Cancel</button><button type="submit" value="ok" class="${danger ? 'danger' : ''}">${ok}</button></div>`;
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const id = b.closest('.cust').dataset.id; const c = customers.find((x) => x.id === id); const act = b.dataset.act;
+  const post = (a, body) => api(`/api/customers/${id}/${a}`, body || {});
+  if (act === 'extend') dialog(`<h2>Extend ${esc(c.customer)}</h2><p>Adds time after payment is confirmed. Currently expires ${esc(c.expires_at)}.</p>
+    <label>Add</label><select name="days"><option value="30">30 days (1 month)</option><option value="90">90 days (3 months)</option><option value="180">180 days (6 months)</option><option value="365">365 days (1 year)</option></select>${buttons('Extend')}`,
+    async (fd) => { await post('extend', { days: Number(fd.get('days')) }); toast('License extended'); });
+  if (act === 'limit') dialog(`<h2>Account limit for ${esc(c.customer)}</h2><p>Currently ${c.max_accounts} accounts allowed (${c.accounts_used} in use). Change only after you confirmed the upgrade.</p>
+    <label>New limit</label><input type="number" name="max" min="0" max="10000" value="${c.max_accounts}" required />${buttons('Save limit')}`,
+    async (fd) => { await post('limit', { max_accounts: Number(fd.get('max')) }); toast('Limit updated'); });
+  if (act === 'expiry') dialog(`<h2>Set expiry date</h2><p>Valid through the end of this day (Malaysia time).</p>
+    <label>Expires on</label><input type="date" name="d" value="${esc(c.expires_at)}" required />${buttons('Save date')}`,
+    async (fd) => { await post('expiry', { expires_at: fd.get('d') }); toast('Date updated'); });
+  if (act === 'suspend') dialog(`<h2>Suspend ${esc(c.customer)}?</h2><p>Sending and new connections stop immediately and any running broadcast stops. Their history stays available. You can resume at any time.</p>
+    <label>Reason (only you see this)</label><textarea name="reason" rows="2" maxlength="200" placeholder="e.g. unpaid invoice"></textarea>${buttons('Suspend now', true)}`,
+    async (fd) => { await post('suspend', { reason: fd.get('reason') }); toast('Customer suspended'); });
+  if (act === 'resume') dialog(`<h2>Resume ${esc(c.customer)}?</h2><p>Sending and connections are allowed again straight away.</p>${buttons('Resume')}`,
+    async () => { await post('resume'); toast('Customer resumed'); });
+  if (act === 'restart') dialog(`<h2>Restart ${esc(c.customer)}?</h2><p>Restarts only this customer's copy (about 10 seconds). Use it after fixing an expired license so their WhatsApp sessions reconnect.</p>${buttons('Restart')}`,
+    async () => { await post('restart'); toast('Restarted'); });
+  if (act === 'log') {
+    try {
+      const rows = await api(`/api/customers/${id}/log`);
+      const f = $('dlgForm');
+      f.innerHTML = `<h2>${esc(c.customer)} - history</h2><table class="log"><tbody>${rows.map((r) => `<tr><td style="white-space:nowrap">${esc(r.at)}</td><td>${esc(r.action)}<br><span class="muted">${esc(r.detail)}</span></td></tr>`).join('') || '<tr><td>No changes yet</td></tr>'}</tbody></table><div class="row"><button type="submit" value="cancel" class="secondary">Close</button></div>`;
+      f.onsubmit = null; $('dlg').showModal();
+    } catch (err) { toast(err.message); }
+  }
+});
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault(); $('loginError').textContent = '';
+  try { await api('/api/login', { username: $('u').value, password: $('p').value }); show(true); await load(); }
+  catch (err) { $('loginError').textContent = err.message; }
+});
+$('addBtn').onclick = () => {
+  const plusYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+  const f = $('dlgForm');
+  f.innerHTML = `<h2>Give a new customer a license</h2><p>Creates their own private copy with its own login, data and account limit. Takes about 15 seconds.</p>
+    <label>Customer name</label><input name="customer" id="nc" maxlength="60" placeholder="e.g. Glow Beauty Sdn Bhd" required />
+    <label>Short ID (used in their folder and links)</label><input name="id" id="ni" maxlength="30" pattern="[a-z0-9\\-]{2,30}" placeholder="glow-beauty" required />
+    <label>WhatsApp accounts allowed</label><input type="number" name="max" min="1" max="10000" value="20" required />
+    <label>License valid until</label><input type="date" name="exp" value="${plusYear}" required />
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="sample" checked style="width:auto;margin:0" /> Fill with sample data (demo)</label>
+    <div class="error" id="addErr" role="alert"></div>
+    <div class="row" style="margin-top:10px"><button type="submit" value="cancel" class="secondary">Cancel</button><button type="submit" value="ok" id="addGo">Create customer</button></div>`;
+  $('nc').oninput = () => { $('ni').value = $('nc').value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30); };
+  f.onsubmit = async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    const fd = new FormData(f); const go = $('addGo'); go.disabled = true; go.textContent = 'Creating...';
+    try {
+      const r = await api('/api/customers', { customer: fd.get('customer'), id: fd.get('id'), max_accounts: Number(fd.get('max')), expires_at: fd.get('exp'), sample_data: fd.get('sample') === 'on' });
+      f.innerHTML = `<h2>${esc(fd.get('customer'))} is ready</h2><p>Send these details to the customer. The password is shown only now.</p>
+        <table><tbody><tr><td class="muted">Address</td><td><a class="link" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.url)}/login.html</a></td></tr>
+        <tr><td class="muted">Username</td><td><b>${esc(r.username)}</b></td></tr><tr><td class="muted">Password</td><td><b>${esc(r.password)}</b></td></tr></tbody></table>
+        <div class="row" style="margin-top:14px"><button type="submit" value="cancel">Done</button></div>`;
+      f.onsubmit = null; await load();
+    } catch (err) { $('addErr').textContent = err.message; go.disabled = false; go.textContent = 'Create customer'; }
+  };
+  $('dlg').showModal();
+};
+$('logoutBtn').onclick = async () => { await api('/api/logout', {}); show(false); };
+$('refreshBtn').onclick = () => load().then(() => toast('Updated')).catch((e) => toast(e.message));
+(async () => { try { await api('/api/me'); show(true); await load(); setInterval(() => load().catch(() => {}), 30000); } catch { show(false); } })();
+</script>
+</body>
+</html>

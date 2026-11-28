@@ -13,6 +13,8 @@ function intFromEnv(value: string | undefined, fallback: number): number {
 
 export const config = {
   dryRun: boolFromEnv(process.env.DRY_RUN, true),
+  // Sales demo: accounts show their saved status (online/offline) without real WhatsApp sessions. Only meaningful with DRY_RUN=true.
+  demoMode: boolFromEnv(process.env.DEMO_MODE, false),
 
   whatsapp: {
     // Sends via whatsapp-web.js (an unofficial bridge -- see WEBJS_INTERIM.md).

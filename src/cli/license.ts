@@ -6,12 +6,14 @@
  *   node dist/cli/license.js show
  *   node dist/cli/license.js set --customer "Customer A" --max 20 --expires 2027-01-31 [--note "..."]
  *   node dist/cli/license.js extend --days 30        (adds to the current expiry, or from today if already expired)
+ *   node dist/cli/license.js suspend --reason "unpaid invoice"   (switch the customer off now)
+ *   node dist/cli/license.js resume
  *   node dist/cli/license.js log
  * Changes apply immediately; no restart is needed (except to reconnect sessions after an expired license).
  */
 import { config } from '../config';
 import { openDb } from '../db';
-import { getLicense, getLicenseStatus, isValidLicenseDate, listLicenseLog, setLicense } from '../services/license';
+import { getLicense, getLicenseStatus, isValidLicenseDate, listLicenseLog, resumeLicense, setLicense, suspendLicense } from '../services/license';
 
 function parseFlags(argv: string[]): Record<string, string> {
   const flags: Record<string, string> = {};
@@ -50,6 +52,8 @@ function printStatus(db: ReturnType<typeof openDb>): void {
   console.log(`Accounts:  ${s.used_accounts} used / ${s.max_accounts} allowed`);
   const expired = s.reason === 'expired';
   console.log(`Expires:   ${s.expires_at} (${expired ? 'EXPIRED' : `${s.days_left} days left`})`);
+  const lic = getLicense(db);
+  if (lic?.suspended) console.log(`Suspended: YES (${lic.suspended_reason ?? 'no reason'})`);
   console.log(`State:     ${s.active ? 'ACTIVE' : 'BLOCKED (' + s.reason + ')'}`);
 }
 
@@ -97,11 +101,23 @@ switch (command) {
     break;
   }
 
+  case 'suspend':
+    try { suspendLicense(db, flags.reason === 'true' ? '' : (flags.reason ?? '')); } catch (err) { fail((err as Error).message); }
+    console.log('License SUSPENDED.');
+    printStatus(db);
+    break;
+
+  case 'resume':
+    try { resumeLicense(db); } catch (err) { fail((err as Error).message); }
+    console.log('License resumed.');
+    printStatus(db);
+    break;
+
   case 'log':
     for (const row of listLicenseLog(db, 50)) console.log(`${row.at}  ${row.action}  ${row.detail ?? ''}`);
     break;
 
   default:
-    console.log('Usage: license <show | set | extend | log>  (see the header of src/cli/license.ts)');
+    console.log('Usage: license <show | set | extend | suspend | resume | log>  (see the header of src/cli/license.ts)');
     process.exit(command ? 1 : 0);
 }

@@ -20,6 +20,8 @@ const COLUMN_MIGRATIONS: { table: string; column: string; ddl: string }[] = [
   // Snapshot of the recipient's phone/name so history survives contact deletion
   { table: 'campaign_recipients', column: 'phone', ddl: 'ALTER TABLE campaign_recipients ADD COLUMN phone TEXT' },
   { table: 'campaign_recipients', column: 'name', ddl: 'ALTER TABLE campaign_recipients ADD COLUMN name TEXT' },
+  { table: 'license', column: 'suspended', ddl: 'ALTER TABLE license ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0' },
+  { table: 'license', column: 'suspended_reason', ddl: 'ALTER TABLE license ADD COLUMN suspended_reason TEXT' },
 ];
 
 /** Fills the phone/name snapshot for history rows created before those columns existed (idempotent). */

@@ -7,13 +7,15 @@ export interface License {
   expires_at: string; // YYYY-MM-DD
   note: string | null;
   updated_at: string;
+  suspended: number; // 1 = switched off by the owner (non-payment, abuse, ...)
+  suspended_reason: string | null;
 }
 
 export interface LicenseStatus {
   enforced: boolean;
   licensed: boolean; // a license record is installed
   active: boolean; // sending / connecting is allowed
-  reason: 'ok' | 'not_enforced' | 'no_license' | 'expired';
+  reason: 'ok' | 'not_enforced' | 'no_license' | 'expired' | 'suspended';
   customer_name: string | null;
   max_accounts: number | null;
   used_accounts: number;
@@ -44,7 +46,7 @@ function expiryInstantMs(expiresAt: string): number {
 
 export function getLicense(db: Database.Database): License | undefined {
   return db
-    .prepare('SELECT customer_name, max_accounts, expires_at, note, updated_at FROM license WHERE id = 1')
+    .prepare('SELECT customer_name, max_accounts, expires_at, note, updated_at, suspended, suspended_reason FROM license WHERE id = 1')
     .get() as License | undefined;
 }
 
@@ -74,12 +76,13 @@ export function getLicenseStatus(db: Database.Database, now: number = Date.now()
 
   const expiry = expiryInstantMs(license.expires_at);
   const expired = now > expiry;
+  const suspended = license.suspended === 1;
   const daysLeft = Math.ceil((expiry - now) / 86_400_000);
   return {
     enforced,
     licensed: true,
-    active: !enforced || !expired,
-    reason: !enforced ? 'not_enforced' : expired ? 'expired' : 'ok',
+    active: !enforced || (!expired && !suspended),
+    reason: !enforced ? 'not_enforced' : suspended ? 'suspended' : expired ? 'expired' : 'ok',
     customer_name: license.customer_name,
     max_accounts: license.max_accounts,
     used_accounts: used,
@@ -94,6 +97,9 @@ export function assertLicenseActive(db: Database.Database, now: number = Date.no
   if (s.active) return;
   if (s.reason === 'no_license') {
     throw new LicenseError('No license is installed for this system. Please contact support.');
+  }
+  if (s.reason === 'suspended') {
+    throw new LicenseError('Your license is suspended. Please contact support.');
   }
   throw new LicenseError(`Your license expired on ${s.expires_at}. Please contact support to renew.`);
 }
@@ -144,4 +150,22 @@ export function setLicense(
 
 export function listLicenseLog(db: Database.Database, limit = 20): { at: string; action: string; detail: string | null }[] {
   return db.prepare('SELECT at, action, detail FROM license_log ORDER BY id DESC LIMIT ?').all(limit) as any[];
+}
+
+/** Owner action: switch a customer off immediately (running broadcasts stop at the next round). Reversible with resumeLicense. */
+export function suspendLicense(db: Database.Database, reason: string, who = 'cli'): void {
+  if (!getLicense(db)) throw new Error('No license installed');
+  const why = reason.trim() || 'no reason given';
+  db.transaction(() => {
+    db.prepare("UPDATE license SET suspended = 1, suspended_reason = ?, updated_at = datetime('now') WHERE id = 1").run(why);
+    db.prepare('INSERT INTO license_log (action, detail) VALUES (?, ?)').run(`suspend (${who})`, `reason: ${why}`);
+  })();
+}
+
+export function resumeLicense(db: Database.Database, who = 'cli'): void {
+  if (!getLicense(db)) throw new Error('No license installed');
+  db.transaction(() => {
+    db.prepare("UPDATE license SET suspended = 0, suspended_reason = NULL, updated_at = datetime('now') WHERE id = 1").run();
+    db.prepare('INSERT INTO license_log (action, detail) VALUES (?, ?)').run(`resume (${who})`, 'license re-enabled');
+  })();
 }

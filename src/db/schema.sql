@@ -90,7 +90,9 @@ CREATE TABLE IF NOT EXISTS license (
   max_accounts INTEGER NOT NULL CHECK (max_accounts >= 0),
   expires_at TEXT NOT NULL,             -- YYYY-MM-DD, valid through the end of that day (Malaysia time)
   note TEXT,
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  suspended INTEGER NOT NULL DEFAULT 0,
+  suspended_reason TEXT
 );
 
 CREATE TABLE IF NOT EXISTS license_log (

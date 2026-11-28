@@ -9,6 +9,8 @@ import {
   listCampaignsWithStats,
   getCampaignRecipients,
   stopCampaign,
+  retryFailedRecipients,
+  BroadcastBusyError,
 } from '../services/campaigns';
 import { requireAuth } from '../auth';
 
@@ -188,7 +190,29 @@ campaignsRouter.post('/campaigns/send-now', upload.single('media'), async (req, 
     );
     res.json({ started: true, campaign, ...campaign });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    res.status(err instanceof BroadcastBusyError ? 409 : 400).json({ error: (err as Error).message });
+  }
+});
+
+// Re-send only the contacts a finished broadcast never got to (e.g. all accounts went offline). Nobody who
+// already received the message, and no invalid number, is sent to again.
+campaignsRouter.post('/campaigns/:id/retry-failed', async (req, res) => {
+  const { delayMode, customDelay, accountId, accountIds, rotationBatch, schedulingMode, batchRestSeconds } = req.body ?? {};
+  try {
+    const result = await retryFailedRecipients(
+      getDb(),
+      req.session.username!,
+      Number(req.params.id),
+      delayMode,
+      customDelay ? Number(customDelay) : undefined,
+      accountIds || accountId,
+      rotationBatch ? Number(rotationBatch) : undefined,
+      schedulingMode === 'batch_sync' ? 'batch_sync' : schedulingMode === 'round_robin' ? 'round_robin' : undefined,
+      batchRestSeconds ? Number(batchRestSeconds) : undefined
+    );
+    res.json({ started: true, ...result });
+  } catch (err) {
+    res.status(err instanceof BroadcastBusyError ? 409 : 400).json({ error: (err as Error).message });
   }
 });
 

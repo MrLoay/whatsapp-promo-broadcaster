@@ -4,6 +4,7 @@ import { Client, LocalAuth, type Message } from 'whatsapp-web.js';
 import qrcodeTerminal from 'qrcode-terminal';
 import QRCode from 'qrcode';
 import { config } from '../config';
+import { getDb } from '../db';
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'qr' | 'authenticated' | 'ready' | 'error';
 
@@ -37,6 +38,28 @@ export function getActiveSessionCount(): number {
   return count;
 }
 
+let demoQrDataUrl: string | null = null;
+QRCode.toDataURL('DEMO - this is not a real WhatsApp code', { margin: 1, width: 260 }).then((u) => { demoQrDataUrl = u; }).catch(() => {});
+
+/** DEMO_MODE only: show an account's saved status as if it were a live session (fake phone, no real WhatsApp). */
+function demoConnectionState(owner: string) {
+  try {
+    const row = getDb().prepare('SELECT status, account_name FROM accounts WHERE id = ?').get(owner) as
+      | { status: string; account_name: string | null } | undefined;
+    if (!row) return null;
+    const status: ConnectionStatus =
+      row.status === 'READY' ? 'ready' : row.status === 'CONNECTING' ? 'connecting' : row.status === 'QR_READY' ? 'qr' : 'idle';
+    let h = 0;
+    for (const ch of owner) h = (h * 131 + ch.charCodeAt(0) * 7919) % 100000007;
+    h = (h * 48271) % 100000000;
+    const phone = status === 'ready' ? `+60 12-${String(h).padStart(8, '0').slice(0, 3)} ${String(h).padStart(8, '0').slice(3, 7)}` : null;
+    return { status, qr: status === 'qr' ? 'demo' : null, qrDataUrl: status === 'qr' ? demoQrDataUrl : null, error: null, phone, pushname: status === 'ready' ? row.account_name : null };
+  } catch {
+    return null;
+  }
+}
+
+
 export function getConnectionState(owner: string): { 
   status: ConnectionStatus; 
   qr: string | null; 
@@ -45,6 +68,10 @@ export function getConnectionState(owner: string): {
   phone: string | null;
   pushname: string | null;
 } {
+  if (config.demoMode && config.dryRun) {
+    const demo = demoConnectionState(owner);
+    if (demo) return demo;
+  }
   const s = getSession(owner);
   const isReady = s.connectionStatus === 'ready';
   const qr = (!isReady && s.latestQr) ? s.latestQr : null;

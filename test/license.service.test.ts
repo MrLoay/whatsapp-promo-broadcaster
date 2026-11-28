@@ -10,7 +10,9 @@ import {
   assertLicenseActive,
   getLicenseStatus,
   listLicenseLog,
+  resumeLicense,
   setLicense,
+  suspendLicense,
 } from '../src/services/license';
 import { ProxyError, redactProxy, validateAccountProxy } from '../src/services/proxies';
 import { sendNow } from '../src/services/campaigns';
@@ -84,6 +86,25 @@ describe('license service', () => {
     setLicense(db, { customer_name: 'A', max_accounts: 5, expires_at: '2099-01-01' });
     const campaign = await sendNow(db, OWNER, 'hello');
     expect(campaign.id).toBeGreaterThan(0);
+  });
+
+  it('suspend switches a customer off immediately and resume turns them back on, both logged', async () => {
+    importContactsFromCsv(db, OWNER, 'phone,name\n+15551111111,Alice');
+    setLicense(db, { customer_name: 'A', max_accounts: 5, expires_at: '2099-01-01' });
+    suspendLicense(db, 'unpaid invoice', 'owner-console');
+    expect(getLicenseStatus(db)).toMatchObject({ active: false, reason: 'suspended' });
+    expect(() => assertLicenseActive(db)).toThrow(/suspended/);
+    await expect(sendNow(db, OWNER, 'hello')).rejects.toThrow(LicenseError);
+    expect(() => assertCanAddAccount(db)).toThrow(/suspended/);
+
+    setLicense(db, { customer_name: 'A', max_accounts: 9, expires_at: '2099-06-01' }); // editing the license does not un-suspend
+    expect(getLicenseStatus(db).reason).toBe('suspended');
+
+    resumeLicense(db, 'owner-console');
+    expect(getLicenseStatus(db)).toMatchObject({ active: true, reason: 'ok' });
+    const actions = listLicenseLog(db).map((r) => r.action);
+    expect(actions).toContain('suspend (owner-console)');
+    expect(actions).toContain('resume (owner-console)');
   });
 });
 

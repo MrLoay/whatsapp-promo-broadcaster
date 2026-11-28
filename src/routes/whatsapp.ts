@@ -60,8 +60,20 @@ whatsappRouter.get('/whatsapp/status', async (req, res) => {
   });
 });
 
+const demo = () => config.demoMode && config.dryRun;
+
+/** DEMO_MODE: pretend to scan a QR code -- waiting for scan, then connecting, then READY (no real WhatsApp session). */
+function simulateDemoConnect(db: ReturnType<typeof getDb>, accountId: string): void {
+  upsertAccount(db, accountId, { status: 'QR_READY' });
+  setTimeout(() => upsertAccount(db, accountId, { status: 'CONNECTING' }), 4000);
+  setTimeout(() => {
+    const a = getAccountById(db, accountId);
+    if (a && a.status === 'CONNECTING') upsertAccount(db, accountId, { status: 'READY' });
+  }, 8000);
+}
+
 whatsappRouter.post('/whatsapp/connect', async (req, res) => {
-  if (config.dryRun) {
+  if (config.dryRun && !demo()) {
     return res.status(400).json({ error: 'Set DRY_RUN=false before connecting a real WhatsApp session' });
   }
   const db = getDb();
@@ -106,7 +118,8 @@ whatsappRouter.post('/whatsapp/connect', async (req, res) => {
     ...(proxyToSave !== undefined ? { proxy_url: proxyToSave } : {})
   });
 
-  startWebJsListeners(db, accountId, account.proxy_url);
+  if (demo()) simulateDemoConnect(db, accountId);
+  else startWebJsListeners(db, accountId, account.proxy_url);
   res.json({ started: true, account: publicAccount(account) });
 });
 
@@ -225,7 +238,8 @@ whatsappRouter.post('/whatsapp/toggle', async (req, res) => {
     await disconnect(accountId);
   } else {
     // Attempt to start listeners again if ticked
-    startWebJsListeners(db, accountId, account.proxy_url);
+    if (demo()) simulateDemoConnect(db, accountId);
+    else startWebJsListeners(db, accountId, account.proxy_url);
   }
   
   res.json({ toggled: true, is_active: isActive });
