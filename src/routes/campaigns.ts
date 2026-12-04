@@ -11,6 +11,7 @@ import {
   stopCampaign,
   retryFailedRecipients,
   BroadcastBusyError,
+  type MessageVariantInput,
 } from '../services/campaigns';
 import { requireAuth } from '../auth';
 
@@ -160,14 +161,51 @@ const upload = multer({
 
 // One-click flow from the Home page: type a message, send to everyone
 // opted-in right now, no separate draft/review step.
-campaignsRouter.post('/campaigns/send-now', upload.single('media'), async (req, res) => {
+// Up to 5 message tabs, each with its own optional image (media_0..media_4), plus the shared image ("media").
+const MAX_VARIANTS = 5;
+const sendNowUpload = upload.fields([
+  { name: 'media', maxCount: 1 },
+  ...Array.from({ length: MAX_VARIANTS }, (_, i) => ({ name: `media_${i}`, maxCount: 1 })),
+]);
+
+/**
+ * Parses the optional `variants` field: JSON [{text}] in tab order, where tab k's image arrives as file media_k.
+ * Returns undefined when no tab has its own image, so the classic single-image path is used unchanged.
+ */
+function parseVariants(raw: unknown, files: Record<string, Express.Multer.File[]>): MessageVariantInput[] | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  let list: unknown;
+  try {
+    list = JSON.parse(String(raw));
+  } catch {
+    throw new Error('variants must be valid JSON');
+  }
+  if (!Array.isArray(list) || list.length === 0) return undefined;
+  if (list.length > MAX_VARIANTS) throw new Error(`At most ${MAX_VARIANTS} message variations are allowed`);
+  const variants = list.map((item, i) => {
+    const text = typeof (item as any)?.text === 'string' ? (item as any).text : '';
+    const file = files[`media_${i}`]?.[0];
+    if (!text.trim() && !file) throw new Error(`Message ${i + 1} is empty: add text or an image`);
+    return { text, mediaPath: file?.path, mediaMimeType: file?.mimetype };
+  });
+  return variants.some((v) => v.mediaPath) ? variants : undefined;
+}
+
+campaignsRouter.post('/campaigns/send-now', sendNowUpload, async (req, res) => {
   const { message, delayMode, customDelay, accountId, accountIds, rotationBatch, schedulingMode, batchRestSeconds } = req.body ?? {};
-  if (!message) {
+  const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+  let variants: MessageVariantInput[] | undefined;
+  try {
+    variants = parseVariants(req.body?.variants, files);
+  } catch (err) {
+    return res.status(400).json({ error: (err as Error).message });
+  }
+  if (!message && !variants) {
     return res.status(400).json({ error: 'message is required' });
   }
-  
-  const mediaPath = req.file?.path;
-  const mimeType = req.file?.mimetype;
+
+  const mediaPath = files.media?.[0]?.path;
+  const mimeType = files.media?.[0]?.mimetype;
 
   try {
     const delayNum = customDelay ? Number(customDelay) : undefined;
@@ -186,7 +224,8 @@ campaignsRouter.post('/campaigns/send-now', upload.single('media'), async (req, 
       targetAccounts,
       rotationNum,
       mode,
-      restSec
+      restSec,
+      variants
     );
     res.json({ started: true, campaign, ...campaign });
   } catch (err) {

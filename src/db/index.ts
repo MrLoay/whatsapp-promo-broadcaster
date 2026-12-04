@@ -11,6 +11,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; ddl: string }[] = [
   { table: 'templates', column: 'personalize_name', ddl: 'ALTER TABLE templates ADD COLUMN personalize_name INTEGER NOT NULL DEFAULT 0' },
   { table: 'templates', column: 'media_path', ddl: 'ALTER TABLE templates ADD COLUMN media_path TEXT' },
   { table: 'templates', column: 'media_mime_type', ddl: 'ALTER TABLE templates ADD COLUMN media_mime_type TEXT' },
+  { table: 'templates', column: 'variants', ddl: 'ALTER TABLE templates ADD COLUMN variants TEXT' },
   { table: 'accounts', column: 'is_active', ddl: 'ALTER TABLE accounts ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1' },
   { table: 'campaigns', column: 'total_targeted', ddl: 'ALTER TABLE campaigns ADD COLUMN total_targeted INTEGER DEFAULT 0' },
   { table: 'campaigns', column: 'scheduling_mode', ddl: "ALTER TABLE campaigns ADD COLUMN scheduling_mode TEXT NOT NULL DEFAULT 'round_robin'" },

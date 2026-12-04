@@ -170,7 +170,7 @@
           </div>
 
           <div style="margin-bottom: 16px;">
-            <label for="mediaInput" style="font-weight: 600; display: block; margin-bottom: 4px;" data-i18n="home.media.label">Attach Image or Video (Optional):</label>
+            <label for="mediaInput" style="font-weight: 600; display: block; margin-bottom: 4px;" data-i18n="home.media.labelShared">Image or Video for ALL messages (Optional):</label>
             <input type="file" id="mediaInput" name="media" accept="image/*,video/*" style="width: 100%; max-width: 400px;" />
           </div>
 
@@ -185,6 +185,13 @@
           <div id="msgContainers">
             <textarea name="message_0" id="message_0" required data-i18n-placeholder="home.send.placeholder" placeholder="Hi {{name}}, enjoy 20% off this week!" style="border-top-left-radius: 0;"></textarea>
           </div>
+          <div id="msgMediaContainers">
+            <div class="msg-media" id="msgmedia_0" style="margin-top: 6px;">
+              <label for="media_0" style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;"><span data-i18n="home.media.perTab">Image or Video for this message (Optional)</span></label>
+              <input type="file" id="media_0" class="msg-media-input" accept="image/*,video/*" style="width: 100%; max-width: 400px;" />
+            </div>
+          </div>
+          <div class="muted" style="font-size: 12px; margin-top: 4px;" data-i18n="home.media.perTabHint">Each contact gets ONE message at random, with that message's own image. A message without its own image uses the image for all messages.</div>
           <input type="hidden" name="message" id="finalMessagePayload" />
           <br />
           <button type="submit" data-i18n="home.send.button">Send to all contacts</button>
@@ -432,7 +439,24 @@
     // ==========================================
     // ADMIN LOGIC
     // ==========================================
+    /**
+     * In license (SaaS) mode this panel is the CUSTOMER's own team-login page, not "manage customers + credits":
+     * customers are managed only from the Owner Console. Swap the wording so it can't be misread.
+     */
+    function applyLicenseAdminLabels() {
+      if (!window.licenseInfo) return;
+      const swap = (oldKey, newKey) => document.querySelectorAll(`#view-admin [data-i18n="${oldKey}"]`).forEach((el) => {
+        el.setAttribute('data-i18n', newKey);
+        el.textContent = t(newKey);
+      });
+      swap('admin.desc', 'admin.team.desc');
+      swap('admin.createTitle', 'admin.team.createTitle');
+      swap('admin.roleCustomer', 'admin.team.roleStaff');
+      swap('admin.roleAdmin', 'admin.team.roleAdmin');
+    }
+
     async function loadAdminUsers() {
+      applyLicenseAdminLabels();
       try {
         const users = await api('/admin/users');
         const list = document.getElementById('usersList');
@@ -455,7 +479,7 @@
         users.forEach(u => {
           html += `<tr>
             <td style="padding:8px; border-bottom:1px solid var(--border);">${escapeHtml(u.username)}</td>
-            <td style="padding:8px; border-bottom:1px solid var(--border);">${escapeHtml(u.role)}</td>
+            <td style="padding:8px; border-bottom:1px solid var(--border);">${escapeHtml(billing ? u.role : (u.role === 'admin' ? t('admin.team.roleAdmin') : t('admin.team.roleStaff')))}</td>
             ${billing ? `<td style="padding:8px; border-bottom:1px solid var(--border); font-weight:bold; color:var(--success);">${u.credits !== undefined && u.credits !== null ? Number(u.credits).toFixed(2) : '0.00'}</td>
             <td style="padding:8px; border-bottom:1px solid var(--border); font-weight:bold; color:var(--warning);">${u.cost_per_msg !== undefined && u.cost_per_msg !== null ? Number(u.cost_per_msg).toFixed(2) : '0.13'}</td>` : ''}
             <td style="padding:8px; border-bottom:1px solid var(--border);">
@@ -854,17 +878,23 @@
         accountLabel = selVal === 'all' ? t('home.allReadyAccounts') : selVal;
       }
 
-      // Compile message variations into spintax
-      const messages = [];
+      // Collect the message tabs, each with its own optional image
+      const tabs = [];
       document.querySelectorAll('#msgContainers textarea').forEach(ta => {
-        const val = ta.value.trim();
-        if (val) messages.push(val);
+        const idx = ta.id.replace('message_', '');
+        const fileInput = document.getElementById(`media_${idx}`);
+        const file = fileInput && fileInput.files[0] ? fileInput.files[0] : null;
+        const text = ta.value.trim();
+        if (text || file) tabs.push({ text, file });
       });
-      if (messages.length === 0) {
+      const messages = tabs.map(tb => tb.text).filter(Boolean);
+      if (tabs.length === 0 || (messages.length === 0 && !tabs.some(tb => tb.file))) {
         errorEl.textContent = t('home.enterVariation');
         return;
       }
-      const finalPayload = messages.length === 1 ? messages[0] : `{${messages.join('|')}}`;
+      const tabsHaveOwnImages = tabs.some(tb => tb.file);
+      // Classic path (no per-tab images): variations are combined into spintax as before
+      const finalPayload = messages.length === 0 ? '' : messages.length === 1 ? messages[0] : `{${messages.join('|')}}`;
       document.getElementById('finalMessagePayload').value = finalPayload;
 
       let modeSummary = '';
@@ -893,6 +923,11 @@
         if (form.media.files[0]) {
           formData.append('media', form.media.files[0]);
         }
+        if (tabsHaveOwnImages) {
+          // Tab k's image travels as media_k, aligned with the variants list
+          formData.append('variants', JSON.stringify(tabs.map(tb => ({ text: tb.text }))));
+          tabs.forEach((tb, k) => { if (tb.file) formData.append(`media_${k}`, tb.file); });
+        }
 
         const response = await api('/campaigns/send-now', {
           method: 'POST',
@@ -902,6 +937,7 @@
         if (response.started) {
           resultEl.innerHTML = `<span style="color: var(--success); font-weight: bold;">${t('home.broadcastStarted')}</span>`;
           document.querySelectorAll('#msgContainers textarea').forEach(ta => ta.value = '');
+          document.querySelectorAll('#msgMediaContainers .msg-media-input').forEach(inp => { inp.value = ''; });
           saveDraft();
           startLiveMonitoring();
         }
@@ -1194,6 +1230,9 @@
       });
       document.querySelectorAll('#msgContainers textarea').forEach(el => el.style.display = 'none');
       document.getElementById(`message_${idx}`).style.display = 'block';
+      document.querySelectorAll('#msgMediaContainers .msg-media').forEach(el => el.style.display = 'none');
+      const mediaBox = document.getElementById(`msgmedia_${idx}`);
+      if (mediaBox) mediaBox.style.display = 'block';
       localStorage.setItem('draft_activeMsg', idx);
     }
 
@@ -1204,6 +1243,8 @@
         target.parentElement.remove();
         const ta = document.getElementById(`message_${idx}`);
         if (ta) ta.remove();
+        const mediaBox = document.getElementById(`msgmedia_${idx}`);
+        if (mediaBox) mediaBox.remove();
         if (activeMsg === idx) switchTab(0);
         saveDraft();
         return;
@@ -1230,6 +1271,15 @@
       ta.style = 'border-top-left-radius: 0; display: none;';
       ta.value = initialVal;
       document.getElementById('msgContainers').appendChild(ta);
+
+      const mediaBox = document.createElement('div');
+      mediaBox.className = 'msg-media';
+      mediaBox.id = `msgmedia_${idx}`;
+      mediaBox.style = 'margin-top: 6px; display: none;';
+      mediaBox.innerHTML = `
+        <label for="media_${idx}" style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">${t('home.media.perTab')}</label>
+        <input type="file" id="media_${idx}" class="msg-media-input" accept="image/*,video/*" style="width: 100%; max-width: 400px;" />`;
+      document.getElementById('msgMediaContainers').appendChild(mediaBox);
       return idx;
     }
 
@@ -1552,6 +1602,8 @@
       });
     }
 
+    var accountTests = {}; // account "Test" button results: id -> { running, result, error }
+
     function renderAccounts(states) {
       if (states) lastKnownStates = states;
       else states = lastKnownStates;
@@ -1611,7 +1663,7 @@
         countBadge.textContent = t('wa.card.shownOf', { shown: sorted.length, total: states.length, ready: readyCount });
       }
 
-      const currentJson = JSON.stringify({ sorted, connecting: Array.from(connectingAccountIds), waSortMode, waFilterText });
+      const currentJson = JSON.stringify({ sorted, connecting: Array.from(connectingAccountIds), waSortMode, waFilterText, tests: accountTests });
       if (currentJson === lastRenderedAccountsJson) {
         return; // State unchanged, skip re-render to avoid DOM flickering
       }
@@ -1682,8 +1734,10 @@
               <div class="proxy-info"><strong>${t('wa.card.proxy')}</strong> ${proxyText}</div>
               ${acc.error ? `<div class="error" style="font-size:12px; margin-bottom:8px;">${escapeHtml(acc.error)}</div>` : ''}
               ${qrHtml}
+              ${renderAccountTest(acc.id)}
             </div>
-            <div style="margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end;">
+            <div style="margin-top: 12px; display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+              ${displayStatus === 'READY' ? `<button class="secondary" ${accountTests[acc.id]?.running ? 'disabled' : ''} onclick="testAccount('${escapeHtml(acc.id)}')" title="${escapeHtml(t('wa.test.hint'))}">${accountTests[acc.id]?.running ? t('wa.test.running') : t('wa.test.button')}</button>` : ''}
               <button class="danger" style="background:#450a0a; border:1px solid #7f1d1d; color:#fca5a5;" onclick="deleteAccountCard('${escapeHtml(acc.id)}', this)">${t('wa.card.delete')}</button>
               ${displayStatus === 'DISCONNECTED' || displayStatus === 'ERROR' || isConnecting ? `
                 <button class="secondary" ${isConnecting ? 'disabled' : ''} onclick="reconnectAccount('${escapeHtml(acc.id)}', '${escapeHtml(acc.account_name)}', '${escapeHtml(acc.proxy_url || '')}', this)">
@@ -1696,6 +1750,52 @@
           </div>
         `;
       }).join('');
+    }
+
+    // --- Account "Test" button: checks the account can really reach WhatsApp (not just shows READY) ---
+
+    function renderAccountTest(id) {
+      const st = accountTests[id];
+      if (!st) return '';
+      if (st.running) {
+        return `<div class="account-test running" style="font-size:12px; margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--info-bg); color:var(--info-fg);">${t('wa.test.runningLong')}</div>`;
+      }
+      if (st.error) {
+        return `<div class="account-test" style="font-size:12px; margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--bad-bg); color:var(--bad-fg);">${escapeHtml(st.error)}</div>`;
+      }
+      const r = st.result;
+      if (!r) return '';
+      const stepLabel = (k) => t('wa.test.step.' + k);
+      const steps = r.steps.map((s) =>
+        `<li style="margin:2px 0;"><b>${s.ok ? t('wa.test.pass') : t('wa.test.fail')}</b> ${escapeHtml(stepLabel(s.key))}: ${escapeHtml(s.detail)}</li>`
+      ).join('');
+      const when = new Date(r.testedAt).toLocaleTimeString();
+      return `
+        <div class="account-test" style="font-size:12px; margin-top:8px; padding:8px 10px; border-radius:8px; background:${r.ok ? 'var(--ok-bg)' : 'var(--bad-bg)'}; color:${r.ok ? 'var(--ok-fg)' : 'var(--bad-fg)'};">
+          <div style="font-weight:600; margin-bottom:4px;">${escapeHtml(r.verdict)}</div>
+          <ul style="margin:0; padding-left:16px;">${steps}</ul>
+          <div style="opacity:.75; margin-top:4px;">${t('wa.test.at', { time: when })}${r.simulated ? ' · ' + t('wa.test.simulated') : ''}
+            · <a href="javascript:void(0)" onclick="clearAccountTest('${escapeHtml(id)}')" style="color:inherit;">${t('wa.test.close')}</a></div>
+        </div>`;
+    }
+
+    function clearAccountTest(id) {
+      delete accountTests[id];
+      renderAccounts();
+    }
+
+    async function testAccount(id) {
+      const answer = prompt(t('wa.test.prompt'), '');
+      if (answer === null) return; // cancelled
+      accountTests[id] = { running: true };
+      renderAccounts();
+      try {
+        const result = await api('/whatsapp/test', { method: 'POST', body: JSON.stringify({ id, sendTo: answer.trim() || undefined }) });
+        accountTests[id] = { result };
+      } catch (err) {
+        accountTests[id] = { error: err.message };
+      }
+      renderAccounts();
     }
 
     async function editAccountName(id, currentName) {

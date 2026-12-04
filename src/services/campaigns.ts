@@ -58,6 +58,13 @@ export function createCampaign(
   return getCampaignById(db, owner, info.lastInsertRowid as number)!;
 }
 
+/** One message tab from the dashboard, with its own optional image. */
+export interface MessageVariantInput {
+  text: string;
+  mediaPath?: string;
+  mediaMimeType?: string;
+}
+
 /**
  * Simplified campaign creation for the dashboard: just a name and a message,
  * no separate template management step. If the message contains {{name}},
@@ -73,10 +80,14 @@ export function createQuickCampaign(
   mediaPath?: string,
   mediaMimeType?: string,
   schedulingMode: 'round_robin' | 'batch_sync' = 'round_robin',
-  batchRestSeconds: number = 60
+  batchRestSeconds: number = 60,
+  variants?: MessageVariantInput[]
 ): Campaign {
-  const personalizeName = message.includes('{{name}}');
-  const bodyText = personalizeName ? message.replace(/\{\{name\}\}/g, '{{1}}') : message;
+  const toPlaceholder = (s: string) => s.replace(/\{\{name\}\}/g, '{{1}}');
+  const personalizeName = variants && variants.length > 0
+    ? variants.some((v) => v.text.includes('{{name}}'))
+    : message.includes('{{name}}');
+  const bodyText = personalizeName ? toPlaceholder(message) : message;
 
   const template = registerTemplate(db, owner, {
     name: `${name}-${Date.now()}`,
@@ -84,7 +95,8 @@ export function createQuickCampaign(
     variableCount: personalizeName ? 1 : 0,
     personalizeName,
     mediaPath,
-    mediaMimeType
+    mediaMimeType,
+    variants: variants?.map((v) => ({ body: toPlaceholder(v.text), media_path: v.mediaPath ?? null, media_mime_type: v.mediaMimeType ?? null })),
   });
 
   return createCampaign(db, owner, name, template.id, [], schedulingMode, batchRestSeconds);
@@ -117,7 +129,8 @@ export async function sendNow(
   accountId?: string,
   rotationBatch?: number,
   schedulingMode: 'round_robin' | 'batch_sync' = 'round_robin',
-  batchRestSeconds: number = 60
+  batchRestSeconds: number = 60,
+  variants?: MessageVariantInput[]
 ): Promise<Campaign> {
   // Refuse up front (HTTP 403 to the dashboard) if the license is missing/expired
   assertLicenseActive(db);
@@ -125,10 +138,16 @@ export async function sendNow(
   assertNoBroadcastRunning();
 
   // Automatically prepend greeting and name if the user didn't include it
-  let finalMessage = message;
-  if (!finalMessage.includes('{{name}}') && !finalMessage.includes('{{1}}')) {
-    finalMessage = `{Hello|Hi|Hey|Greetings} {{name}},\n\n${finalMessage}`;
-  }
+  const withGreeting = (m: string) =>
+    !m.includes('{{name}}') && !m.includes('{{1}}') ? `{Hello|Hi|Hey|Greetings} {{name}},\n\n${m}` : m;
+
+  // Per-tab images: each tab keeps its own image; the greeting is added per tab.
+  const finalVariants = variants && variants.length > 0
+    ? variants.map((v) => ({ ...v, text: withGreeting(v.text.trim()).trimEnd() }))
+    : undefined;
+  const finalMessage = finalVariants
+    ? (finalVariants.length === 1 ? finalVariants[0].text : `{${finalVariants.map((v) => v.text).join('|')}}`)
+    : withGreeting(message);
 
   const campaign = createQuickCampaign(
     db,
@@ -138,7 +157,8 @@ export async function sendNow(
     mediaPath,
     mediaMimeType,
     schedulingMode,
-    batchRestSeconds
+    batchRestSeconds,
+    finalVariants
   );
 
   if (config.dryRun) {
@@ -279,6 +299,11 @@ export class BroadcastBusyError extends Error {
     );
     this.name = 'BroadcastBusyError';
   }
+}
+
+/** True while a broadcast is being dispatched by this process. */
+export function isBroadcastRunning(): boolean {
+  return runningCampaigns.size > 0;
 }
 
 function assertNoBroadcastRunning(): void {

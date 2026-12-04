@@ -557,3 +557,152 @@ export async function sendTextMessage(
   const finalId = wamid || `wwebjs-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   return { id: finalId };
 }
+
+// ---------------------------------------------------------------------------
+// Account health test ("Test" button on the dashboard)
+// ---------------------------------------------------------------------------
+
+export interface AccountTestStep {
+  key: 'session' | 'responds' | 'lookup' | 'duplicate' | 'message';
+  ok: boolean;
+  detail: string;
+  ms: number;
+}
+
+export interface AccountTestResult {
+  ok: boolean;
+  /** One plain-language sentence for the dashboard. */
+  verdict: string;
+  steps: AccountTestStep[];
+  testedAt: string;
+  simulated?: boolean;
+}
+
+class StepTimeout extends Error {}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new StepTimeout(`no answer in ${Math.round(ms / 1000)}s`)), ms);
+    p.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+/** Accounts currently being tested, so a double-click can't stack tests on a struggling browser. */
+const testsInProgress = new Set<string>();
+
+export const TEST_TIMEOUTS = { responds: 20_000, lookup: 25_000, message: 90_000 };
+
+/**
+ * Checks that an account can really talk to WhatsApp -- not just that it shows READY.
+ * Without `sendTo` NOTHING is sent: it asks WhatsApp for the connection state and looks up the account's
+ * OWN number (the same lookup every broadcast message does first, which is where frozen accounts hang).
+ * With `sendTo` it also sends one short test message to that number.
+ */
+export async function testAccountConnection(owner: string, opts: { sendTo?: string; label?: string } = {}): Promise<AccountTestResult> {
+  const steps: AccountTestStep[] = [];
+  const testedAt = new Date().toISOString();
+  const finish = (verdict: string, simulated = false): AccountTestResult => ({
+    ok: steps.every((s) => s.ok), verdict, steps, testedAt, ...(simulated ? { simulated } : {}),
+  });
+
+  if (config.dryRun) {
+    // No real WhatsApp in dry-run/demo: report what the dashboard state says, clearly marked as simulated.
+    const st = getConnectionState(owner);
+    const ready = st.status === 'ready';
+    steps.push({ key: 'session', ok: ready, detail: ready ? 'Connected (simulated)' : `Not connected (status: ${st.status})`, ms: 0 });
+    if (ready) {
+      steps.push({ key: 'responds', ok: true, detail: 'CONNECTED (simulated)', ms: 0 });
+      steps.push({ key: 'lookup', ok: true, detail: 'Number lookup OK (simulated)', ms: 0 });
+      if (opts.sendTo) steps.push({ key: 'message', ok: true, detail: `Test message to ${opts.sendTo} (simulated, nothing sent)`, ms: 0 });
+    }
+    return finish(ready ? 'Demo mode: this account would pass. No real WhatsApp was contacted.' : 'Not connected. Press Connect first.', true);
+  }
+
+  if (testsInProgress.has(owner)) throw new Error('A test is already running for this account. Please wait.');
+  testsInProgress.add(owner);
+  try {
+    const s = getSession(owner);
+    const c = s.client;
+    if (s.connectionStatus !== 'ready' || !c || !c.pupPage || c.pupPage.isClosed()) {
+      steps.push({ key: 'session', ok: false, detail: `Not connected (status: ${s.connectionStatus})`, ms: 0 });
+      return finish('This account is not connected. Press Connect and scan the QR code with the phone.');
+    }
+    const ownNumber = c.info?.wid?.user;
+    steps.push({ key: 'session', ok: true, detail: ownNumber ? `Connected as +${ownNumber}` : 'Connected', ms: 0 });
+
+    // 1) Does the WhatsApp Web page answer at all, and what does WhatsApp say about the connection?
+    let t0 = Date.now();
+    try {
+      const state = await withTimeout(c.getState(), TEST_TIMEOUTS.responds);
+      const ms = Date.now() - t0;
+      if (state === 'CONNECTED') {
+        steps.push({ key: 'responds', ok: true, detail: 'WhatsApp says: CONNECTED', ms });
+      } else {
+        steps.push({ key: 'responds', ok: false, detail: `WhatsApp says: ${state ?? 'no state'}`, ms });
+        const why =
+          state === 'CONFLICT' ? 'This number is open somewhere else (another WhatsApp Web or another account card). Close the other one, then test again.'
+          : state === 'UNPAIRED' || state === 'UNPAIRED_IDLE' ? 'The phone has logged this device out. Disconnect, then Connect and scan the QR again.'
+          : state === 'TIMEOUT' ? 'The phone or the network is not answering. Check the phone has internet, then test again.'
+          : 'WhatsApp is not fully connected. Disconnect, then Connect and scan the QR again.';
+        return finish(why);
+      }
+    } catch (err) {
+      steps.push({ key: 'responds', ok: false, detail: err instanceof StepTimeout ? `Frozen: ${err.message}` : redactSecrets((err as Error).message), ms: Date.now() - t0 });
+      return finish('This account is frozen: the WhatsApp page is not answering. It cannot send. Disconnect, then Connect and scan the QR again.');
+    }
+
+    // 2) Same number shown on another ready card? Two automated sessions on one number block each other.
+    const twins: string[] = [];
+    if (ownNumber) {
+      for (const [otherId, other] of sessions) {
+        if (otherId !== owner && other.connectionStatus === 'ready' && other.client?.info?.wid?.user === ownNumber) twins.push(otherId);
+      }
+    }
+    steps.push({
+      key: 'duplicate', ok: twins.length === 0, ms: 0,
+      detail: twins.length === 0 ? 'No other card uses this number' : `Same number is also connected on: ${twins.join(', ')}`,
+    });
+
+    // 3) The lookup every broadcast message does first. Frozen/restricted accounts hang here.
+    t0 = Date.now();
+    try {
+      const id = ownNumber ? await withTimeout(c.getNumberId(ownNumber), TEST_TIMEOUTS.lookup) : null;
+      const ms = Date.now() - t0;
+      if (!ownNumber) {
+        steps.push({ key: 'lookup', ok: false, detail: 'Could not read this account\'s own number', ms });
+      } else if (id) {
+        steps.push({ key: 'lookup', ok: true, detail: `Number lookup answered in ${(ms / 1000).toFixed(1)}s`, ms });
+      } else {
+        steps.push({ key: 'lookup', ok: false, detail: 'WhatsApp did not recognise this account\'s own number', ms });
+      }
+    } catch (err) {
+      steps.push({ key: 'lookup', ok: false, detail: err instanceof StepTimeout ? `No answer from WhatsApp (${err.message})` : redactSecrets((err as Error).message), ms: Date.now() - t0 });
+    }
+    const lookup = steps[steps.length - 1];
+    if (!lookup.ok) {
+      return finish('WhatsApp is not answering this account. It will not be able to send. The number may be restricted by WhatsApp: check the phone for a warning, or Disconnect and scan the QR again.');
+    }
+
+    // 4) Optional real message.
+    if (opts.sendTo) {
+      t0 = Date.now();
+      try {
+        const text = `Test message from your broadcast system${opts.label ? ` (account: ${opts.label})` : ''}. If you received this, the account can send. You can ignore it.`;
+        await withTimeout(sendTextMessage(owner, opts.sendTo, text), TEST_TIMEOUTS.message);
+        steps.push({ key: 'message', ok: true, detail: `Test message sent to ${opts.sendTo}`, ms: Date.now() - t0 });
+      } catch (err) {
+        steps.push({ key: 'message', ok: false, detail: err instanceof StepTimeout ? `Send froze (${err.message})` : redactSecrets((err as Error).message), ms: Date.now() - t0 });
+        return finish('The account is connected but could not send the test message. WhatsApp may be restricting this number.');
+      }
+    }
+
+    if (twins.length > 0) {
+      return finish(`Works, but the same number is connected on another card (${twins.join(', ')}). Disconnect one of them, or they will block each other during a broadcast.`);
+    }
+    return finish(opts.sendTo
+      ? `Healthy: the account sent the test message to ${opts.sendTo}. Check that phone to be sure it arrived.`
+      : 'Healthy: WhatsApp is answering this account. (No message was sent.)');
+  } finally {
+    testsInProgress.delete(owner);
+  }
+}

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS templates (
   personalize_name INTEGER NOT NULL DEFAULT 0, -- if true, {{1}} is auto-filled per recipient from contacts.name at send time
   media_path TEXT,
   media_mime_type TEXT,
+  variants TEXT,                        -- optional JSON [{body, media_path, media_mime_type}]: each recipient gets ONE at random, with its own image
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE (owner, name)
 );

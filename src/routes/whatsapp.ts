@@ -3,7 +3,8 @@ import QRCode from 'qrcode';
 import { config } from '../config';
 import { requireAuth, requireAdmin } from '../auth';
 import { getDb } from '../db';
-import { getConnectionState, disconnect } from '../whatsapp/webjs-client';
+import { getConnectionState, disconnect, testAccountConnection } from '../whatsapp/webjs-client';
+import { isBroadcastRunning } from '../services/campaigns';
 import { startWebJsListeners } from '../whatsapp/webjs-listeners';
 import { getAccountById, upsertAccount, listAccounts, deleteAccount, type Account } from '../services/accounts';
 import { assertLicenseActive, assertCanAddAccount, LicenseError } from '../services/license';
@@ -199,6 +200,38 @@ whatsappRouter.post('/whatsapp/delete', async (req, res) => {
     }
   } catch {}
   res.json({ deleted: true });
+});
+
+/**
+ * "Test" button: checks an account can really reach WhatsApp. Without sendTo nothing is sent.
+ * With sendTo (a phone number) it also sends one short test message to that number.
+ */
+whatsappRouter.post('/whatsapp/test', async (req, res) => {
+  const accountId = req.body?.id;
+  if (!accountId || typeof accountId !== 'string') return res.status(400).json({ error: 'Missing account id' });
+  const db = getDb();
+  const account = getAccountById(db, accountId);
+  if (!account) return res.status(404).json({ error: 'Account not found' });
+
+  let sendTo: string | undefined;
+  const raw = req.body?.sendTo;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const digits = String(raw).replace(/[\s\-()]/g, '');
+    if (!/^\+?\d{8,15}$/.test(digits)) {
+      return res.status(400).json({ error: 'Test number must be a phone number with country code, e.g. +60123456789' });
+    }
+    sendTo = digits.startsWith('+') ? digits : `+${digits}`;
+    if (isBroadcastRunning()) {
+      return res.status(409).json({ error: 'A broadcast is running right now. Send the test message after it finishes (a check without a message is fine).' });
+    }
+  }
+
+  try {
+    const result = await testAccountConnection(accountId, { sendTo, label: account.account_name || accountId });
+    res.json(result);
+  } catch (err) {
+    res.status(409).json({ error: (err as Error).message });
+  }
 });
 
 whatsappRouter.post('/whatsapp/edit-name', async (req, res) => {
