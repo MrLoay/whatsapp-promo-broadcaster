@@ -44,6 +44,19 @@ describe('message tabs with their own image (send-now)', () => {
     expect(sent.map((r) => r.status)).toEqual(['sent']);
   });
 
+  it('a tab without its own image uses Message 1\'s image; its own image always wins', async () => {
+    const res = await agent
+      .post('/campaigns/send-now')
+      .field('variants', JSON.stringify([{ text: 'One' }, { text: 'Two' }, { text: 'Three' }]))
+      .attach('media_0', PNG, { filename: 'a.png', contentType: 'image/png' })
+      .attach('media_2', PNG, { filename: 'c.png', contentType: 'image/png' });
+    expect(res.status).toBe(200);
+    const v = getTemplateVariants(db.prepare('SELECT * FROM templates ORDER BY id DESC LIMIT 1').get() as MessageTemplate);
+    expect(v[1].media_path).toBe(v[0].media_path); // falls back to Message 1
+    expect(v[1].media_mime_type).toBe('image/png');
+    expect(v[2].media_path).not.toBe(v[0].media_path); // keeps its own
+  });
+
   it('rejects a tab with neither text nor image, and more than 5 tabs', async () => {
     const empty = await agent
       .post('/campaigns/send-now')

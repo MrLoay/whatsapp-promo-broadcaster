@@ -188,7 +188,18 @@ function parseVariants(raw: unknown, files: Record<string, Express.Multer.File[]
     if (!text.trim() && !file) throw new Error(`Message ${i + 1} is empty: add text or an image`);
     return { text, mediaPath: file?.path, mediaMimeType: file?.mimetype };
   });
-  return variants.some((v) => v.mediaPath) ? variants : undefined;
+  if (!variants.some((v) => v.mediaPath)) return undefined;
+  // A message without its own image/video uses Message 1's (if Message 1 has one).
+  const first = variants[0];
+  if (first.mediaPath) {
+    for (const v of variants) {
+      if (!v.mediaPath) {
+        v.mediaPath = first.mediaPath;
+        v.mediaMimeType = first.mediaMimeType;
+      }
+    }
+  }
+  return variants;
 }
 
 campaignsRouter.post('/campaigns/send-now', sendNowUpload, async (req, res) => {

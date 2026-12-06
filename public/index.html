@@ -169,11 +169,6 @@
             </div>
           </div>
 
-          <div style="margin-bottom: 16px;">
-            <label for="mediaInput" style="font-weight: 600; display: block; margin-bottom: 4px;" data-i18n="home.media.labelShared">Image or Video for ALL messages (Optional):</label>
-            <input type="file" id="mediaInput" name="media" accept="image/*,video/*" style="width: 100%; max-width: 400px;" />
-          </div>
-
           <div style="margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between;">
             <label style="font-weight: 600;" data-i18n="home.variations.label">Message Content (Multiple Variations):</label>
             <span class="muted" style="font-size: 12px;" data-i18n="home.variations.desc">Reduces ban risk</span>
@@ -191,7 +186,7 @@
               <input type="file" id="media_0" class="msg-media-input" accept="image/*,video/*" style="width: 100%; max-width: 400px;" />
             </div>
           </div>
-          <div class="muted" style="font-size: 12px; margin-top: 4px;" data-i18n="home.media.perTabHint">Each contact gets ONE message at random, with that message's own image. A message without its own image uses the image for all messages.</div>
+          <div class="muted" style="font-size: 12px; margin-top: 4px;" data-i18n="home.media.perTabHint">Each contact gets ONE message at random, with that message's own image or video. A message without its own image uses Message 1's image.</div>
           <input type="hidden" name="message" id="finalMessagePayload" />
           <br />
           <button type="submit" data-i18n="home.send.button">Send to all contacts</button>
@@ -920,11 +915,9 @@
         formData.append('rotationBatch', rotationBatch);
         formData.append('delayMode', delayMode);
         formData.append('customDelay', customDelay);
-        if (form.media.files[0]) {
-          formData.append('media', form.media.files[0]);
-        }
         if (tabsHaveOwnImages) {
-          // Tab k's image travels as media_k, aligned with the variants list
+          // Tab k's image travels as media_k, aligned with the variants list.
+          // A tab without its own image gets Message 1's image (applied on the server).
           formData.append('variants', JSON.stringify(tabs.map(tb => ({ text: tb.text }))));
           tabs.forEach((tb, k) => { if (tb.file) formData.append(`media_${k}`, tb.file); });
         }
