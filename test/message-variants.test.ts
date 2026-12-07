@@ -57,6 +57,26 @@ describe('message tabs with their own image (send-now)', () => {
     expect(v[2].media_path).not.toBe(v[0].media_path); // keeps its own
   });
 
+  it('rotates the messages across contacts (1, 2, 3, 1...) and records which one each contact got', async () => {
+    for (let i = 2; i <= 4; i++) {
+      db.prepare(`INSERT INTO contacts (owner, phone, name, opt_in_status) VALUES ('testuser', ?, ?, 'opted_in')`).run(`+1555111111${i}`, `C${i}`);
+    }
+    const res = await agent
+      .post('/campaigns/send-now')
+      .field('variants', JSON.stringify([{ text: 'One' }, { text: 'Two' }, { text: 'Three' }]))
+      .attach('media_0', PNG, { filename: 'a.png', contentType: 'image/png' })
+      .attach('media_1', PNG, { filename: 'b.png', contentType: 'image/png' })
+      .attach('media_2', PNG, { filename: 'c.png', contentType: 'image/png' });
+    expect(res.status).toBe(200);
+    const rows = db.prepare(`SELECT variant FROM campaign_recipients ORDER BY id`).all() as any[];
+    expect(rows.map((r) => r.variant)).toEqual([1, 2, 3, 1]);
+
+    const campaignId = (db.prepare('SELECT id FROM campaigns ORDER BY id DESC LIMIT 1').get() as any).id;
+    const csv = await agent.get(`/campaigns/${campaignId}/export.csv`);
+    expect(csv.text).toContain('Message #');
+    expect(csv.text).toContain('"Message 3"');
+  });
+
   it('rejects a tab with neither text nor image, and more than 5 tabs', async () => {
     const empty = await agent
       .post('/campaigns/send-now')
@@ -91,6 +111,13 @@ describe('dispatch picks ONE variant per recipient, with that variant\'s image',
       { body: 'Hi {{1}}, second', media_path: null, media_mime_type: null },
     ]),
   } as unknown as MessageTemplate;
+
+  it('with a variant index, picks that message (rotation) and reports it', async () => {
+    const spy = vi.spyOn(webjs, 'sendTextMessage').mockResolvedValue({ id: 'x' });
+    const r = await sendCampaignMessage('acc', '+15550000000', template, ['Cara'], 3); // 3 % 2 -> variant 1
+    expect(spy).toHaveBeenCalledWith('acc', '+15550000000', 'Hi Cara, second', '/shared.jpg', 'image/jpeg');
+    expect(r.variant).toBe(2);
+  });
 
   it('sends the chosen variant text with its own image', async () => {
     const spy = vi.spyOn(webjs, 'sendTextMessage').mockResolvedValue({ id: 'x' });

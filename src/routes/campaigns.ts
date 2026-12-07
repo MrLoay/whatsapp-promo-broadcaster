@@ -77,13 +77,16 @@ campaignsRouter.get('/campaigns/:id/export.csv', (req, res) => {
     return '"' + String(str).replace(/"/g, '""') + '"';
   };
 
-  let csv = 'Phone,Name,WhatsApp Account,Status,Reason/Error,Sent At,Delivered At,Read At\r\n';
+  // "Message #" only when the broadcast had several message tabs with their own images
+  const hasVariants = recipients.some((r) => r.variant != null);
+  let csv = 'Phone,Name,WhatsApp Account,' + (hasVariants ? 'Message #,' : '') + 'Status,Reason/Error,Sent At,Delivered At,Read At\r\n';
   for (const r of recipients) {
     const errorMsg = r.error || (r.status !== 'failed' ? 'Success' : 'Unknown');
     csv += [
       escapeCSV(r.phone),
       escapeCSV(r.name || ''),
       escapeCSV(r.account_name || r.account_id || ''),
+      ...(hasVariants ? [escapeCSV(r.variant != null ? `Message ${r.variant}` : '')] : []),
       escapeCSV(r.status ? r.status.toUpperCase() : ''),
       escapeCSV(errorMsg),
       escapeCSV(toMalaysiaTime(r.sent_at)),

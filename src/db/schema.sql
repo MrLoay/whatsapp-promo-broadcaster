@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS campaign_recipients (
   account_name TEXT,
   phone TEXT,                           -- snapshot of contacts.phone so reports survive contact deletion
   name TEXT,                            -- snapshot of contacts.name
+  variant INTEGER,                      -- which message tab (1-based) this contact received, when the broadcast has several
   UNIQUE (campaign_id, contact_id)
 );
 

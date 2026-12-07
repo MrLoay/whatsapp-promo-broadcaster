@@ -243,6 +243,7 @@ export interface CampaignRecipientDetail {
   read_at: string | null;
   account_id: string | null;
   account_name: string | null;
+  variant: number | null;
 }
 
 export function getCampaignRecipients(
@@ -256,7 +257,7 @@ export function getCampaignRecipients(
   return db
     .prepare(
       `SELECT cr.id, cr.contact_id, COALESCE(cr.phone, ct.phone, 'Unknown') as phone, COALESCE(cr.name, ct.name) as name, cr.status, cr.wamid, cr.error, cr.sent_at, cr.delivered_at, cr.read_at,
-              cr.account_id, COALESCE(cr.account_name, acc.account_name, cr.account_id) as account_name
+              cr.account_id, COALESCE(cr.account_name, acc.account_name, cr.account_id) as account_name, cr.variant
        FROM campaign_recipients cr
        LEFT JOIN contacts ct ON ct.id = cr.contact_id
        LEFT JOIN accounts acc ON acc.id = cr.account_id
@@ -455,6 +456,11 @@ async function runCampaign(
       }
     });
     insertMany(candidates);
+
+    // Message tabs rotate by recipient row: 1st contact -> Message 1, 2nd -> Message 2, ... (stable on retry).
+    const firstRecipientId =
+      (db.prepare('SELECT MIN(id) AS m FROM campaign_recipients WHERE campaign_id = ?').get(campaignId) as { m: number | null }).m ?? 0;
+    const variantIndexFor = (recipientId: number) => Math.max(0, recipientId - firstRecipientId);
 
     if (retryOnly) {
       // Keep the original start time and totals; just reopen the campaign.
@@ -666,11 +672,11 @@ async function runCampaign(
             }
 
             const variableValues = template.personalize_name ? [task.name ?? ''] : fixedVariableValues;
-            const result = await sendCampaignMessage(accId, task.phone, template, variableValues);
+            const result = await sendCampaignMessage(accId, task.phone, template, variableValues, variantIndexFor(task.id));
 
             db.prepare(
-              `UPDATE campaign_recipients SET status = 'sent', wamid = ?, error = NULL, sent_at = datetime('now'), account_id = ?, account_name = ? WHERE id = ?`
-            ).run(result.id, accId, accDisplayName, task.id);
+              `UPDATE campaign_recipients SET status = 'sent', wamid = ?, error = NULL, sent_at = datetime('now'), account_id = ?, account_name = ?, variant = ? WHERE id = ?`
+            ).run(result.id, accId, accDisplayName, result.variant ?? null, task.id);
             summary.sent++;
             failStreak.delete(accId);
           } catch (err: any) {
@@ -800,11 +806,11 @@ async function runCampaign(
               }
 
               const variableValues = template.personalize_name ? [task.name ?? ''] : fixedVariableValues;
-              const result = await sendCampaignMessage(accId, task.phone, template, variableValues);
+              const result = await sendCampaignMessage(accId, task.phone, template, variableValues, variantIndexFor(task.id));
 
               db.prepare(
-                `UPDATE campaign_recipients SET status = 'sent', wamid = ?, error = NULL, sent_at = datetime('now'), account_id = ?, account_name = ? WHERE id = ?`
-              ).run(result.id, accId, accDisplayName, task.id);
+                `UPDATE campaign_recipients SET status = 'sent', wamid = ?, error = NULL, sent_at = datetime('now'), account_id = ?, account_name = ?, variant = ? WHERE id = ?`
+              ).run(result.id, accId, accDisplayName, result.variant ?? null, task.id);
               summary.sent++;
               failStreak.delete(accId);
             } catch (err: any) {
