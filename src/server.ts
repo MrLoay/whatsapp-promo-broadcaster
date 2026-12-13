@@ -18,6 +18,16 @@ import { scheduleDbMaintenance } from './services/maintenance';
 
 export function createApp(): Express {
   const app = express();
+  app.disable('x-powered-by');
+  // nginx (on this machine) terminates HTTPS: trust its X-Forwarded-For/-Proto, and only from loopback,
+  // so req.ip is the real client (login throttling) and req.secure reflects HTTPS (secure cookie).
+  app.set('trust proxy', 'loopback');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
 
   // Webhook route needs the raw body for signature verification, so it's
   // mounted before the JSON body parser and handles its own body parsing.
@@ -31,7 +41,8 @@ export function createApp(): Express {
       secret: config.dashboard.sessionSecret,
       resave: false,
       saveUninitialized: false,
-      cookie: { secure: !config.dryRun && process.env.NODE_ENV === 'production' },
+      // 'auto': the cookie is marked Secure whenever the request came in over HTTPS (via nginx).
+      cookie: { secure: 'auto', httpOnly: true, sameSite: 'lax' },
     })
   );
 

@@ -6,6 +6,8 @@
  * Settings (this folder's .env):
  *   OWNER_USER, OWNER_PASSWORD_HASH (bcrypt), OWNER_SESSION_SECRET, OWNER_PORT (default 3100),
  *   OWNER_INSTANCES (path to the customer list, default ./instances.json)
+ *   OWNER_HTTPS_DOMAIN (recommended): new customer copies are served at https://<domain>:<port + OWNER_HTTPS_PORT_OFFSET>
+ *     via scripts/expose-https.sh, and their own port is never opened. Without it: OWNER_PUBLIC_HOST/OWNER_OPEN_FIREWALL.
  *
  * instances.json: [{ "id": "customer-a", "dir": "/opt/whatsapp-customer-a", "port": 3011, "pm2": "whatsapp-customer-a", "url": "https://..." }]
  */
@@ -133,6 +135,8 @@ export function createOwnerApp(): Express {
   }
 
   app.disable('x-powered-by');
+  // Behind nginx (HTTPS) on this machine: real client IP for login throttling, and req.secure for the cookie.
+  app.set('trust proxy', 'loopback');
   app.use(express.json());
   app.use(
     session({
@@ -140,7 +144,7 @@ export function createOwnerApp(): Express {
       secret,
       resave: false,
       saveUninitialized: false,
-      cookie: { httpOnly: true, sameSite: 'strict', maxAge: 8 * 3600_000, secure: process.env.OWNER_COOKIE_SECURE === 'true' },
+      cookie: { httpOnly: true, sameSite: 'strict', maxAge: 8 * 3600_000, secure: process.env.OWNER_COOKIE_SECURE === 'true' ? true : 'auto' },
     })
   );
 
@@ -279,18 +283,31 @@ export function createOwnerApp(): Express {
         const finish = (status: number, body: object) => { creating = false; res.status(status).json(body); };
         if (err) return finish(500, { error: 'Could not create the customer copy. Check the server logs.' });
         const pm2Name = `whatsapp-${id}`;
-        const done = () => {
+        const record = (url: string) => {
           try {
             const file = path.resolve(process.env.OWNER_INSTANCES || './instances.json');
-            const host = process.env.OWNER_PUBLIC_HOST || '127.0.0.1';
-            const next = [...loadInstances(), { id, dir, port, pm2: pm2Name, url: `http://${host}:${port}` }];
+            const next = [...loadInstances(), { id, dir, port, pm2: pm2Name, url }];
             fs.writeFileSync(file + '.tmp', JSON.stringify(next, null, 2));
             fs.renameSync(file + '.tmp', file);
-            if (process.env.OWNER_OPEN_FIREWALL === 'true') execFile('ufw', ['allow', `${port}/tcp`], () => {});
-            finish(200, { id, url: `http://${process.env.OWNER_PUBLIC_HOST || '127.0.0.1'}:${port}`, username, password, port });
+            finish(200, { id, url, username, password, port });
           } catch {
             finish(500, { error: 'Customer was created but could not be added to the list.' });
           }
+        };
+        const done = () => {
+          // Preferred: put the new copy behind HTTPS (nginx, port + offset); its own port stays closed.
+          const domain = process.env.OWNER_HTTPS_DOMAIN;
+          if (domain) {
+            const httpsPort = port + Number(process.env.OWNER_HTTPS_PORT_OFFSET || 5000);
+            const expose = path.join(template, 'scripts', 'expose-https.sh');
+            return execFile('bash', [expose, String(port), String(httpsPort), domain], { timeout: 60_000 }, (e) => {
+              if (e) return finish(500, { error: 'Customer was created but HTTPS could not be set up. Check the server logs.' });
+              record(`https://${domain}:${httpsPort}`);
+            });
+          }
+          const host = process.env.OWNER_PUBLIC_HOST || '127.0.0.1';
+          if (process.env.OWNER_OPEN_FIREWALL === 'true') execFile('ufw', ['allow', `${port}/tcp`], () => {});
+          record(`http://${host}:${port}`);
         };
         if (mode !== 'dry') return done();
         // Demo copy: let it simulate connecting accounts, optionally with sample data.
